@@ -2,96 +2,118 @@ package com.fgomanager.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
-/**
- * Penyimpanan akun berbasis SharedPreferences + Gson.
- * Tidak memerlukan Room/SQLite untuk use case sederhana ini.
- */
 class AccountRepository(context: Context) {
 
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("fgo_accounts", Context.MODE_PRIVATE)
-    private val gson = Gson()
+        context.getSharedPreferences("fgo_manager_prefs", Context.MODE_PRIVATE)
 
-    companion object {
-        private const val KEY_ACCOUNTS = "accounts_list"
-        private const val KEY_ACTIVE_ID = "active_account_id"
-        private const val KEY_ADB_PORT = "adb_port"
-        private const val KEY_ADB_PAIRED = "adb_is_paired"
-        private const val KEY_ADB_PUBLIC_KEY = "adb_public_key"
-        private const val KEY_ADB_PRIVATE_KEY = "adb_private_key"
+    private val _accounts = MutableStateFlow<List<Account>>(emptyList())
+    val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+
+    private val _activeAccountId = MutableStateFlow<String?>(null)
+    val activeAccountId: StateFlow<String?> = _activeAccountId.asStateFlow()
+
+    init {
+        loadAccounts()
+        _activeAccountId.value = prefs.getString(KEY_ACTIVE_ACCOUNT, null)
     }
 
-    // ─── CRUD Akun ────────────────────────────────────────────────────────────
+    // ─── Account CRUD ────────────────────────────────────────────────────────
 
-    fun getAll(): List<Account> {
+    private fun loadAccounts() {
         val json = prefs.getString(KEY_ACCOUNTS, "[]") ?: "[]"
-        val type = object : TypeToken<List<Account>>() {}.type
-        return gson.fromJson(json, type) ?: emptyList()
+        val arr = JSONArray(json)
+        val list = mutableListOf<Account>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            list.add(
+                Account(
+                    id = obj.getString("id"),
+                    name = obj.getString("name"),
+                    description = obj.optString("description", ""),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+        _accounts.value = list
     }
 
-    fun getById(id: String): Account? = getAll().find { it.id == id }
-
-    fun save(account: Account) {
-        val list = getAll().toMutableList()
-        val idx = list.indexOfFirst { it.id == account.id }
-        if (idx >= 0) list[idx] = account else list.add(account)
-        persist(list)
+    private fun saveAccounts() {
+        val arr = JSONArray()
+        _accounts.value.forEach { acc ->
+            arr.put(JSONObject().apply {
+                put("id", acc.id)
+                put("name", acc.name)
+                put("description", acc.description)
+                put("createdAt", acc.createdAt)
+            })
+        }
+        prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
     }
 
-    fun delete(id: String) {
-        persist(getAll().filter { it.id != id })
-        if (getActiveId() == id) clearActive()
+    fun addAccount(account: Account) {
+        _accounts.value = _accounts.value + account
+        saveAccounts()
     }
 
-    fun setActive(id: String) {
-        // tandai isActive di semua akun
-        val list = getAll().map { it.copy(isActive = it.id == id) }
-        persist(list)
-        prefs.edit().putString(KEY_ACTIVE_ID, id).apply()
+    fun updateAccount(account: Account) {
+        _accounts.value = _accounts.value.map { if (it.id == account.id) account else it }
+        saveAccounts()
     }
 
-    fun getActiveId(): String? = prefs.getString(KEY_ACTIVE_ID, null)
-
-    fun markBackupDone(id: String) {
-        getById(id)?.let { save(it.copy(hasBackup = true, lastBackup = System.currentTimeMillis())) }
+    fun deleteAccount(accountId: String) {
+        _accounts.value = _accounts.value.filter { it.id != accountId }
+        if (_activeAccountId.value == accountId) {
+            setActiveAccount(null)
+        }
+        saveAccounts()
     }
 
-    private fun clearActive() {
-        prefs.edit().remove(KEY_ACTIVE_ID).apply()
-        persist(getAll().map { it.copy(isActive = false) })
+    fun getAccountById(id: String): Account? = _accounts.value.find { it.id == id }
+
+    fun setActiveAccount(accountId: String?) {
+        _activeAccountId.value = accountId
+        prefs.edit().putString(KEY_ACTIVE_ACCOUNT, accountId).apply()
     }
 
-    private fun persist(list: List<Account>) {
-        prefs.edit().putString(KEY_ACCOUNTS, gson.toJson(list)).apply()
-    }
+    // ─── ADB Keys ────────────────────────────────────────────────────────────
 
-    // ─── Pengaturan ADB ───────────────────────────────────────────────────────
-
-    fun saveAdbPort(port: Int) = prefs.edit().putInt(KEY_ADB_PORT, port).apply()
-    fun getAdbPort(): Int = prefs.getInt(KEY_ADB_PORT, 0)
-
-    fun setAdbPaired(paired: Boolean) = prefs.edit().putBoolean(KEY_ADB_PAIRED, paired).apply()
-    fun isAdbPaired(): Boolean = prefs.getBoolean(KEY_ADB_PAIRED, false)
+    fun getAdbPublicKey(): String? = prefs.getString(KEY_ADB_PUBLIC, null)
+    fun getAdbPrivateKey(): String? = prefs.getString(KEY_ADB_PRIVATE, null)
 
     fun saveAdbKeys(publicKey: String, privateKey: String) {
         prefs.edit()
-            .putString(KEY_ADB_PUBLIC_KEY, publicKey)
-            .putString(KEY_ADB_PRIVATE_KEY, privateKey)
+            .putString(KEY_ADB_PUBLIC, publicKey)
+            .putString(KEY_ADB_PRIVATE, privateKey)
             .apply()
     }
 
-    fun getAdbPublicKey(): String? = prefs.getString(KEY_ADB_PUBLIC_KEY, null)
-    fun getAdbPrivateKey(): String? = prefs.getString(KEY_ADB_PRIVATE_KEY, null)
+    fun isAdbPaired(): Boolean = prefs.getBoolean(KEY_ADB_PAIRED, false)
+    fun setAdbPaired(paired: Boolean) = prefs.edit().putBoolean(KEY_ADB_PAIRED, paired).apply()
 
-    fun resetAdb() {
+    fun getAdbHost(): String = prefs.getString(KEY_ADB_HOST, "localhost") ?: "localhost"
+    fun getAdbPort(): Int = prefs.getInt(KEY_ADB_PORT, 0)
+
+    fun saveAdbConfig(host: String, port: Int) {
         prefs.edit()
-            .remove(KEY_ADB_PORT)
-            .remove(KEY_ADB_PAIRED)
-            .remove(KEY_ADB_PUBLIC_KEY)
-            .remove(KEY_ADB_PRIVATE_KEY)
+            .putString(KEY_ADB_HOST, host)
+            .putInt(KEY_ADB_PORT, port)
             .apply()
+    }
+
+    companion object {
+        private const val KEY_ACCOUNTS = "accounts"
+        private const val KEY_ACTIVE_ACCOUNT = "active_account"
+        private const val KEY_ADB_PUBLIC = "adb_public_key"
+        private const val KEY_ADB_PRIVATE = "adb_private_key"
+        private const val KEY_ADB_PAIRED = "adb_paired"
+        private const val KEY_ADB_HOST = "adb_host"
+        private const val KEY_ADB_PORT = "adb_port"
     }
 }
