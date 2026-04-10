@@ -58,10 +58,6 @@ dependencies {
 
     // ADB library
     implementation("dev.mobile:dadb:1.2.10")
-
-    // Bouncy Castle for ADB pairing/keys
-    implementation("org.bouncycastle:bcprov-jdk15to18:1.77")
-
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 
